@@ -5,7 +5,7 @@
 # 管理的是 /data/software/happy-agent 这份源码构建（packages/happy-agent/dist/cli.js），
 # 不是 Happy Desktop 自带的 release 二进制。
 #
-# 用法: happy-agent-ctl start|stop|reload|sync|update|restart|status|log|kill|env
+# 用法: happy-agent-ctl start|stop|reload|sync|update|push|restart|status|log|kill|env
 
 set -u
 
@@ -20,6 +20,8 @@ SYNC_CONFIG="${HAPPY_SYNC_CONFIG:-$(dirname "$CONFIG")/model-sync.json}"
 HAPPY_BRANCH="${HAPPY_BRANCH:-local}"
 HAPPY_UPSTREAM="${HAPPY_UPSTREAM:-origin/main}"
 HAPPY_REMOTE="${HAPPY_REMOTE:-origin}"
+# 个人 fork 的远端名（push 目标），与上游 origin 分开。
+HAPPY_FORK_REMOTE="${HAPPY_FORK_REMOTE:-mine}"
 PNPM="${HAPPY_PNPM:-$(command -v pnpm 2>/dev/null || true)}"
 
 usage() {
@@ -39,6 +41,9 @@ usage() {
                   不会自动重启；下次 `restart` 或 `reload` 生效。
                   --check 只检查不合并；--no-build 只同步不编译；
                   --force 没有上游更新也重新编译（编译失败后重试）。
+  push [--dry-run]
+                  把本地分支（默认 local）推送到你的 fork（默认 mine），
+                  不碰上游 origin。工作区必须是干净的。
   restart         强制停 + 起（独立终端用；stop 卡住时再考虑）
   status          运行状态、默认权限、环境变量是否被会话污染
   log [-f] [行数] 看 daemon 日志，默认最后 50 行
@@ -46,6 +51,7 @@ usage() {
   env             查看当前 shell 带了哪些 CODEBUDDY_* 会话变量
 
 环境变量：HAPPY_SRC / HAPPY_CLI / HAPPY_NODE / HAPPY_HOME_DIR / HAPPY_LOG / HAPPY_CONFIG
+          HAPPY_BRANCH / HAPPY_UPSTREAM / HAPPY_REMOTE / HAPPY_FORK_REMOTE / HAPPY_PNPM
 EOF
 }
 
@@ -608,6 +614,49 @@ cmd_update() {
     return 0
 }
 
+# 把本地分支推到自己的 fork，永远不推 origin（上游）。
+cmd_push() {
+    local dry=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) dry=1 ;;
+            -h|--help) usage; return 0 ;;
+            *) die "push: 未知参数 $1" ;;
+        esac
+        shift
+    done
+
+    git_repo
+
+    local branch="${HAPPY_BRANCH:-local}"
+    local remote="${HAPPY_FORK_REMOTE:-mine}"
+    local current
+    current="$(git rev-parse --abbrev-ref HEAD)"
+    [ "$current" = "$branch" ] \
+        || die "当前在 $current，不是本地分支 $branch；先 git switch $branch"
+
+    git remote get-url "$remote" >/dev/null 2>&1 \
+        || die "没有远端 $remote；先 git remote add $remote git@github.com:<你的账号>/happy-agent.git"
+
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "happy-agent: 工作区有未提交改动，这些不会被推送：" >&2
+        git status --short | sed 's/^/  /' >&2
+        die "先 commit 或 stash 再 push"
+    fi
+
+    local url
+    url="$(git remote get-url "$remote")"
+    echo "happy-agent: 推送 $branch → $remote（$url）"
+    echo "  最新提交: $(git log --oneline -1)"
+    if [ "$dry" = 1 ]; then
+        git push --dry-run -u "$remote" "$branch" || die "推送预演失败"
+        echo "  （dry-run，没有真正推送）"
+        return 0
+    fi
+    git push -u "$remote" "$branch" || die "推送失败"
+    echo "  已推送。远端分支: $remote/$branch"
+}
+
 cmd_restart() {
     cmd_stop || return 1
     cmd_start
@@ -648,6 +697,7 @@ case "${1:-}" in
     reload) shift; cmd_reload "$@" ;;
     sync) shift; cmd_sync "$@" ;;
     update) shift; cmd_update "$@" ;;
+    push) shift; cmd_push "$@" ;;
     restart) cmd_restart ;;
     status) show_status ;;
     log) shift; cmd_log "$@" ;;
