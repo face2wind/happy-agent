@@ -13,7 +13,7 @@ export async function* mapChatCompletionsStream(
 ): AsyncGenerator<SessionEvent> {
     let active: "text" | "reasoning" | undefined;
     let finish: string | undefined;
-    let hasContent = false;
+    let hasAnswer = false;
     let usage: SessionUsage = EMPTY_SESSION_USAGE;
     const calls = new Map<
         number,
@@ -44,7 +44,7 @@ export async function* mapChatCompletionsStream(
                 active = kind;
                 yield { type: kind === "text" ? "text_start" : "reasoning_start" };
             }
-            hasContent = true;
+            if (kind === "text") hasAnswer = true;
             yield { type: kind === "text" ? "text_delta" : "reasoning_delta", delta };
         }
         for (const update of choice.delta?.tool_calls ?? []) {
@@ -90,12 +90,20 @@ export async function* mapChatCompletionsStream(
                 if (call.arguments)
                     yield { type: "toolcall_delta", callId: call.id, delta: call.arguments };
             }
-            hasContent = true;
+            hasAnswer = true;
         }
     }
     if (finish === undefined)
         throw new Error(`${vendor} closed the chat stream before reporting completion.`);
-    if (!hasContent) throw new EmptyResponseError(vendor);
+    // Reasoning alone is not an answer: a model that thinks and then stops leaves the person
+    // with nothing to read, and the empty turn would be replayed into the next request. Retry
+    // it as the empty response it is instead of committing it as a completed turn.
+    if (!hasAnswer)
+        throw new EmptyResponseError(
+            vendor,
+            usage,
+            `${vendor} finished thinking without writing an answer.`,
+        );
     if (active !== undefined) yield { type: active === "text" ? "text_end" : "reasoning_end" };
     for (const call of calls.values()) {
         if (!call.id || !call.name)

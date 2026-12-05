@@ -313,6 +313,63 @@ describe("OpenAI-compatible Chat Completions provider", () => {
         }
     });
 
+    it("leaves an assistant turn that only reasoned out of the next request", async () => {
+        const transport = mockTransport(() => answer());
+        const session = await provider(transport.fetch, {
+            reasoningField: "reasoning_content",
+        }).session("no-empty-turn", { instructions: "" });
+        try {
+            await collect(
+                session.run(testContext, {
+                    context: {
+                        instructions: "",
+                        messages: [
+                            { role: "user", content: [{ type: "text", text: "Say hi." }] },
+                            {
+                                role: "assistant",
+                                content: [{ type: "reasoning", text: "I should greet them." }],
+                            },
+                            { role: "user", content: [{ type: "text", text: "Are you there?" }] },
+                        ],
+                    },
+                }),
+            );
+            // llama.cpp rejects an assistant message with no content and no tool_calls, so the
+            // turn that ended after thinking never reaches the wire.
+            expect(transport.requests[0]!.body.messages).toEqual([
+                { role: "user", content: "Say hi." },
+                { role: "user", content: "Are you there?" },
+            ]);
+        } finally {
+            session.destroy();
+        }
+    });
+
+    it("retries a turn that finished thinking without an answer", async () => {
+        const transport = mockTransport((attempt) =>
+            attempt === 0
+                ? sse([chunk({ reasoning_content: "I should greet them." }), chunk({}, "stop")])
+                : answer("Hello."),
+        );
+        const session = await provider(transport.fetch, {
+            inferenceMaxRetries: 1,
+        }).session("thinking-only", { instructions: "" });
+        try {
+            const events = await collect(session.run(testContext, { context }));
+            expect(events).toContainEqual({
+                type: "retrying",
+                attempt: 1,
+                reason: "Retrying the OpenRouter inference request.",
+            });
+            expect(events.at(-1)).toMatchObject({ type: "done", state: "normal" });
+            const assistant = assistantMessageFromEvents(committedSessionEvents(events))!;
+            expect(assistant.content).toEqual([{ type: "text", text: "Hello." }]);
+            expect(transport.requests).toHaveLength(2);
+        } finally {
+            session.destroy();
+        }
+    });
+
     it.each([
         {
             status: 401,

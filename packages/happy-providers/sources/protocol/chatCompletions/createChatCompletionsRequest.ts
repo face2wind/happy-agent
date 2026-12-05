@@ -55,6 +55,14 @@ export function createChatCompletionsRequest(options: {
                 ) {
                     throw new Error("Chat Completions cannot replay provider-owned tool results.");
                 }
+                if (calls.length === 0 && textBlocks.every((block) => !block.text.trim())) {
+                    // The turn ended after thinking, with neither an answer nor a tool call.
+                    // Replaying it as an assistant message without content makes llama.cpp and
+                    // other strict endpoints reject the whole request ("Assistant message must
+                    // contain either 'content' or 'tool_calls'"), so the empty turn stays out of
+                    // the conversation.
+                    continue;
+                }
                 messages.push({
                     role: "assistant",
                     ...(textBlocks.length === 0 ||

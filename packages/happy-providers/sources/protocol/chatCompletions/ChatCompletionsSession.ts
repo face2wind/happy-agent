@@ -38,6 +38,12 @@ export interface ChatCompletionsSessionOptions extends SessionOptions, Inference
     vendor?: ChatCompletionsVendor;
     /** Strips regex patterns from schemas; Bedrock rejects look-around for Kimi and GLM. */
     stripSchemaPatterns?: boolean;
+    /**
+     * Sends only up-front tools. Local endpoints (llama.cpp, Ollama, LM Studio) get the whole
+     * deferred catalog otherwise — 180-odd schemas — which is more prompt than a small context
+     * window can hold.
+     */
+    deferTools?: boolean;
 }
 
 /** The vendor's short name for sentences and its full name for headline failures. */
@@ -84,7 +90,9 @@ export class ChatCompletionsSession extends BaseSession {
         }
         const selectedModel = request.model ?? this.activeModel;
         const configuration = this.options.modelConfigurations?.[selectedModel];
-        const tools = configuration?.tools ?? this.options.tools ?? [];
+        const tools = (configuration?.tools ?? this.options.tools ?? []).filter(
+            (tool) => this.options.deferTools !== true || tool.defer !== true,
+        );
         let body: object;
         try {
             if (request.serviceTier !== undefined)

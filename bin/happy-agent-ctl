@@ -1,0 +1,477 @@
+#!/bin/bash
+# ============================================================================
+# happy-agent-ctl —— 源码版 happy-agent daemon 的服务管理器
+# ============================================================================
+# 管理的是 /data/software/happy-agent 这份源码构建（packages/happy-agent/dist/cli.js），
+# 不是 Happy Desktop 自带的 release 二进制。
+#
+# 用法: happy-agent-ctl start|stop|restart|status|log|kill|env
+
+set -u
+
+HAPPY_SRC="${HAPPY_SRC:-/data/software/happy-agent}"
+CLI="${HAPPY_CLI:-$HAPPY_SRC/packages/happy-agent/dist/cli.js}"
+NODE="${HAPPY_NODE:-/usr/bin/node}"
+DATA_DIR="${HAPPY_HOME_DIR:-$HOME/.happy}"
+LOG_FILE="${HAPPY_LOG:-$DATA_DIR/agent/observation/agent.log}"
+CONFIG="${HAPPY_CONFIG:-$HOME/happy/config/happy.toml}"
+SYNC_CONFIG="${HAPPY_SYNC_CONFIG:-$(dirname "$CONFIG")/model-sync.json}"
+
+usage() {
+    cat <<EOF
+用法: happy-agent-ctl <命令>
+
+  start           启动 daemon（已经在跑就只显示状态）
+  stop            优雅停止
+  reload [--detach]  优雅重载（走 CLI 的 reload：停旧 daemon → 起新 daemon）
+                  在 agent 会话里被拒绝时加 --detach，本命令退出后自动重载
+  sync [--dry-run] [--reload] [provider...]
+                  按 model-sync.json 的规则同步 openai_compatible provider 的
+                  /models 清单（去别名/预览/死 ID，新模型自动补入）
+  restart         强制停 + 起（独立终端用；stop 卡住时再考虑）
+  status          运行状态、默认权限、环境变量是否被会话污染
+  log [-f] [行数] 看 daemon 日志，默认最后 50 行
+  kill            stop 不动时强杀
+  env             查看当前 shell 带了哪些 CODEBUDDY_* 会话变量
+
+环境变量：HAPPY_SRC / HAPPY_CLI / HAPPY_NODE / HAPPY_HOME_DIR / HAPPY_LOG / HAPPY_CONFIG
+EOF
+}
+
+die() {
+    echo "happy-agent-ctl: $*" >&2
+    exit 1
+}
+
+# 从某个 agent 会话的 shell 里启动时，会把它自己的 CODEBUDDY_* / OPENCODE_*
+# （会话 id、服务代理、网络环境）一并继承给 daemon，再传给每个子 agent。
+# 这里统一清掉。确实需要内网环境时用 HAPPY_AGENT_KEEP_ENV=1 跳过。
+clean_session_env() {
+    [ "${HAPPY_AGENT_KEEP_ENV:-0}" = "1" ] && return 0
+    local name
+    while IFS= read -r name; do
+        [ -n "$name" ] && unset "$name"
+    done < <(compgen -e | grep -E '^CODEBUDDY_|^OPENCODE|^AI_AGENT$|^BAGGAGE$' || true)
+}
+
+daemon_pid() {
+    "$NODE" "$CLI" status 2>/dev/null | awk '/Daemon PID:/{print $3; exit}'
+}
+
+is_running() {
+    # 注意：`cli status` 无论 daemon 在不在都返回 0，必须看输出而不是退出码。
+    "$NODE" "$CLI" status 2>/dev/null | grep -q 'Daemon is running'
+}
+
+config_permission_mode() {
+    [ -r "$CONFIG" ] || return 0
+    awk -F'"' '/^[[:space:]]*permission_mode[[:space:]]*=/{print $2; exit}' "$CONFIG"
+}
+
+show_status() {
+    if ! is_running; then
+        echo "happy-agent: 未运行"
+        return 0
+    fi
+    "$NODE" "$CLI" status 2>&1
+
+    local mode
+    mode="$(config_permission_mode)"
+    [ -n "$mode" ] && echo "默认权限: $mode（$CONFIG）"
+
+    local pid
+    pid="$(daemon_pid)"
+    if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+        local leaked
+        leaked="$(tr '\0' '\n' <"/proc/$pid/environ" \
+            | grep -E '^CODEBUDDY_(INTERNET_ENVIRONMENT|SESSION_ID|SERVICE_PROXY_URL)=' || true)"
+        if [ -n "$leaked" ]; then
+            echo
+            echo "⚠ daemon 继承了一个 agent 会话的环境："
+            printf '%s\n' "$leaked" | sed 's/^/  /'
+            echo "  这会让 codebuddy 子进程走错站点。执行 happy-agent-ctl restart 修掉。"
+        fi
+    fi
+}
+
+cmd_start() {
+    if is_running; then
+        echo "happy-agent: 已在运行"
+        show_status
+        return 0
+    fi
+    [ -f "$CLI" ] || die "找不到 $CLI，先 ./local-rebuild.sh"
+    clean_session_env
+    mkdir -p "$(dirname "$LOG_FILE")"
+    echo "happy-agent: 启动（日志 $LOG_FILE）"
+    "$NODE" "$CLI" start || die "启动失败"
+    sleep 1
+    show_status
+}
+
+cmd_stop() {
+    if ! is_running; then
+        echo "happy-agent: 本来就没在运行"
+        return 0
+    fi
+    echo "happy-agent: 停止…"
+    "$NODE" "$CLI" stop >/dev/null 2>&1 || true
+    local i
+    for i in $(seq 1 20); do
+        is_running || { echo "happy-agent: 已停止"; return 0; }
+        sleep 0.5
+    done
+    echo "happy-agent: 10 秒内没停干净，可以用 happy-agent-ctl kill" >&2
+    return 1
+}
+
+cmd_reload() {
+    local detach=0
+    [ "${1:-}" = "--detach" ] && detach=1
+    clean_session_env
+    if ! is_running; then
+        cmd_start
+        return
+    fi
+    if [ "$detach" = 1 ]; then
+        "$NODE" "$CLI" reload --detach || die "无法安排 detached reload"
+        echo "happy-agent: 已安排；本命令退出后自动重载"
+        echo "  reload 日志: $DATA_DIR/agent/reload.log"
+        return 0
+    fi
+    echo "happy-agent: 优雅重载…"
+    "$NODE" "$CLI" reload || die "reload 被拒绝；在 agent 会话里请用 happy-agent-ctl reload --detach"
+    sleep 1
+    show_status
+}
+
+cmd_sync() {
+    HAPPY_CONFIG="$CONFIG" HAPPY_SYNC_CONFIG="$SYNC_CONFIG" python3 - "$@" <<'PY'
+import json, os, re, sys, urllib.error, urllib.request
+
+try:
+    import tomllib
+except ImportError:
+    sys.exit("happy-agent-ctl sync: 需要 Python 3.11+（tomllib）")
+
+CONFIG = os.environ["HAPPY_CONFIG"]
+RULES_PATH = os.environ["HAPPY_SYNC_CONFIG"]
+
+args = sys.argv[1:]
+dry = "--dry-run" in args
+wanted = [a for a in args if not a.startswith("-")]
+
+if not os.path.exists(RULES_PATH):
+    sys.exit(f"没有同步规则文件：{RULES_PATH}")
+
+with open(CONFIG, "rb") as fh:
+    cfg = tomllib.load(fh)
+providers = cfg.get("providers", {})
+
+with open(RULES_PATH, "r", encoding="utf-8") as fh:
+    doc = json.load(fh)
+rules = doc.get("providers", doc)
+
+if wanted:
+    missing = [p for p in wanted if p not in rules]
+    if missing:
+        sys.exit("规则文件里没有：" + ", ".join(missing))
+    targets = wanted
+else:
+    targets = list(rules)
+
+
+def patterns(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value if v]
+
+
+def filter_ids(ids, rule):
+    idset = set(ids)
+    dead = set(rule.get("dead", []))
+    out = []
+    for mid in ids:
+        inc = rule.get("include")
+        if inc and not re.search(inc, mid):
+            continue
+        if any(re.search(p, mid) for p in patterns(rule.get("exclude"))):
+            continue
+        if rule.get("drop_slash_aliases", True) and "/" in mid:
+            continue
+        if rule.get("drop_dated_aliases", True):
+            root = re.sub(r"-(?:\d{4}|\d{6}|\d{8})$", "", mid)
+            if root != mid and root in idset:
+                continue
+        if mid in dead:
+            continue
+        out.append(mid)
+    return out
+
+
+def fetch_models(provider):
+    base = (provider.get("base_url") or "").rstrip("/")
+    if not base:
+        raise RuntimeError("没有 base_url")
+    key = provider.get("api_key")
+    if not key and provider.get("api_key_env"):
+        key = os.environ.get(provider["api_key_env"])
+    headers = {"Accept": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(base + "/models", headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.load(resp)
+    if isinstance(payload, list):
+        items = payload
+    else:
+        items = payload.get("data") or payload.get("models") or []
+    models = []
+    for item in items:
+        if isinstance(item, str):
+            models.append({"id": item, "name": item, "context": 200000, "output": 32000})
+        elif isinstance(item, dict) and item.get("id"):
+            models.append({
+                "id": str(item["id"]),
+                "name": str(item.get("name") or item["id"]),
+                "context": int(item.get("context_length") or item.get("context_window") or 200000),
+                "output": int(item.get("max_output_tokens") or item.get("max_tokens") or 32000),
+            })
+    return base, key, models
+
+
+def sync_opencode(path, pid, chosen, by_id, dry=False):
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    provider = (cfg.get("providers") or {}).get(pid)
+    if provider is None:
+        return None
+    wanted = {}
+    for mid in chosen:
+        meta = by_id.get(mid, {"id": mid, "name": mid, "context": 200000, "output": 32000})
+        wanted[mid] = {
+            "name": meta["name"],
+            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+            "limit": {"context": meta["context"], "output": meta["output"]},
+        }
+    if provider.get("models") == wanted:
+        return False
+    if dry:
+        return True
+    provider["models"] = wanted
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    os.replace(tmp, path)
+    return True
+
+
+def probe(base, key, mid):
+    body = json.dumps({
+        "model": mid,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 1,
+        "stream": False,
+    }).encode()
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    last = ""
+    for attempt in (1, 2):
+        req = urllib.request.Request(base + "/chat/completions", data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                resp.read(1)
+            return True, ""
+        except urllib.error.HTTPError as exc:
+            text = exc.read(400).decode("utf-8", "replace").strip()
+            last = f"{exc.code} {text[:160]}"
+            if attempt == 1 and (exc.code >= 500 or "401006" in text or "service ID" in text):
+                continue
+            return False, last
+        except Exception as exc:
+            last = f"{type(exc).__name__}: {exc}"
+            if attempt == 1:
+                continue
+            return False, last
+    return False, last
+
+
+def fmt_array(models):
+    if len(models) <= 3:
+        return "[" + ", ".join(json.dumps(m, ensure_ascii=False) for m in models) + "]"
+    body = "".join("    " + json.dumps(m, ensure_ascii=False) + ",\n" for m in models)
+    return "[\n" + body + "]"
+
+
+def rewrite(text, pid, models):
+    head = re.search(rf"^\[providers\.{re.escape(pid)}\]\s*$", text, re.M)
+    if not head:
+        raise RuntimeError(f"找不到 [providers.{pid}]")
+    start = head.end()
+    nxt = re.search(r"^\[", text[start:], re.M)
+    end = start + (nxt.start() if nxt else len(text) - start)
+    section = text[start:end]
+    pat = re.compile(r"^([ \t]*models[ \t]*=[ \t]*)\[(?:[^\[\]]|\n)*?\]", re.M)
+    arr = fmt_array(models)
+    m = pat.search(section)
+    if m:
+        section = section[:m.start()] + m.group(1) + arr + section[m.end():]
+    else:
+        em = re.search(r"^([ \t]*enabled[ \t]*=.*)$", section, re.M)
+        if em:
+            section = section[:em.end()] + "\nmodels = " + arr + section[em.end():]
+        else:
+            section = "\nmodels = " + arr + section
+    return text[:start] + section + text[end:]
+
+
+with open(CONFIG, encoding="utf-8") as fh:
+    text = fh.read()
+changed = False
+oc_changed = False
+
+for pid in targets:
+    rule = rules[pid]
+    provider = providers.get(pid)
+    if not provider:
+        print(f"{pid}: happy.toml 里没有这个 provider，跳过", file=sys.stderr)
+        continue
+    if provider.get("type") != "openai_compatible":
+        print(f"{pid}: 不是 openai_compatible，跳过（ACP harness 请手动维护 include_models）", file=sys.stderr)
+        continue
+    try:
+        base, key, models = fetch_models(provider)
+    except Exception as exc:
+        print(f"{pid}: 拉取 /models 失败：{exc}，保持原样", file=sys.stderr)
+        continue
+    if not models:
+        print(f"{pid}: /models 返回空，保持原样", file=sys.stderr)
+        continue
+
+    by_id = {m["id"]: m for m in models}
+    ids = [m["id"] for m in models]
+    keep = filter_ids(ids, rule)
+    current = [str(x) for x in provider.get("models", [])]
+    current_set = set(current)
+    valid = set(keep)
+    kept = [m for m in current if m in valid]
+    new = sorted(m for m in keep if m not in current_set)
+
+    if rule.get("probe_new") and new:
+        alive = []
+        for mid in new:
+            ok, why = probe(base, key, mid)
+            print(f"  probe {mid}: " + ("ok" if ok else "skip（" + why + "）"))
+            if ok:
+                alive.append(mid)
+        new = alive
+
+    result = kept + new
+    added = [m for m in result if m not in current_set]
+    result_set = set(result)
+    removed = [m for m in current if m not in result_set]
+
+    if result != current:
+        text = rewrite(text, pid, result)
+        changed = True
+        print(f"{pid}: {len(current)} → {len(result)}")
+        if added:
+            print("  + " + ", ".join(added))
+        if removed:
+            print("  - " + ", ".join(removed))
+    else:
+        print(f"{pid}: Happy 无变化（{len(result)} 个模型）")
+
+    target = rule.get("opencode")
+    if target:
+        path = os.path.expanduser(target if isinstance(target, str) else "~/.config/opencode/opencode.json")
+        try:
+            oc = sync_opencode(path, pid, result, by_id, dry)
+        except Exception as exc:
+            print(f"  opencode: 写入失败：{exc}", file=sys.stderr)
+        else:
+            if oc is None:
+                print("  opencode: 没有对应 provider，跳过")
+            elif oc:
+                oc_changed = True
+                print("  opencode: " + ("待更新（dry-run）" if dry else "已更新"))
+            else:
+                print("  opencode: 无变化")
+
+if changed and not dry:
+    tmp = CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, os.stat(CONFIG).st_mode & 0o777)
+    os.replace(tmp, CONFIG)
+    print(f"已写入 {CONFIG}")
+elif changed:
+    print("（dry-run，没有写入）")
+elif oc_changed:
+    print("完成")
+else:
+    print("没有需要写入的改动")
+PY
+    local rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    case " $* " in
+        *" --reload "*) cmd_reload ;;
+    esac
+}
+
+cmd_restart() {
+    cmd_stop || return 1
+    cmd_start
+}
+
+cmd_log() {
+    local follow=0 lines=50
+    case "${1:-}" in
+        -f|--follow) follow=1; shift ;;
+    esac
+    [ $# -gt 0 ] && lines="$1"
+    [ -f "$LOG_FILE" ] || die "没有日志文件：$LOG_FILE"
+    if [ "$follow" = 1 ]; then
+        tail -n "$lines" -f "$LOG_FILE"
+    else
+        tail -n "$lines" "$LOG_FILE"
+    fi
+}
+
+cmd_env() {
+    local vars
+    vars="$(compgen -e | grep -E '^CODEBUDDY_|^OPENCODE|^AI_AGENT$|^BAGGAGE$' || true)"
+    if [ -z "$vars" ]; then
+        echo "当前 shell 没有 CODEBUDDY_* 会话变量"
+        return 0
+    fi
+    echo "当前 shell 带这些会话变量（从 agent 会话里启动 daemon 时会污染它）："
+    local name
+    while IFS= read -r name; do
+        printf '  %s=%s\n' "$name" "${!name}"
+    done <<<"$vars"
+    echo "happy-agent-ctl 的 start/reload/restart 会自动清掉它们。"
+}
+
+case "${1:-}" in
+    start) cmd_start ;;
+    stop) cmd_stop ;;
+    reload) shift; cmd_reload "$@" ;;
+    sync) shift; cmd_sync "$@" ;;
+    restart) cmd_restart ;;
+    status) show_status ;;
+    log) shift; cmd_log "$@" ;;
+    kill)
+        echo "happy-agent: 强杀"
+        "$NODE" "$CLI" kill 2>&1 || true
+        ;;
+    env) cmd_env ;;
+    ""|-h|--help|help) usage ;;
+    *) usage; exit 1 ;;
+esac

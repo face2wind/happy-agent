@@ -9,8 +9,8 @@ export class EmptyResponseError extends Error {
     readonly errorType = "empty_response";
     readonly usage: SessionUsage | undefined;
 
-    constructor(provider: string, usage?: SessionUsage) {
-        super(`${provider} returned a response with zero output tokens.`);
+    constructor(provider: string, usage?: SessionUsage, message?: string) {
+        super(message ?? `${provider} returned a response with zero output tokens.`);
         this.name = "EmptyResponseError";
         this.usage = usage;
     }

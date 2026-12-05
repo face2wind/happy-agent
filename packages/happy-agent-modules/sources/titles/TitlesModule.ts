@@ -39,10 +39,14 @@ import { selectNamingRoute } from "./impl/selectNamingRoute.js";
  * How long one name may take.
  *
  * Naming is detached from the agent's work, but an abandoned provider request must still have a
- * bound. A title from the cheapest model at no reasoning effort is seconds of work; ten of
- * them is already an account that is not going to answer.
+ * bound. A local model may need ten to twenty seconds just to load before it answers, and a
+ * foreign harness starts its whole CLI for the request, so ten seconds was both: a naming
+ * request that only ever timed out. Thirty still bounds a provider that will not answer at all.
  */
-const NAMING_TIMEOUT_MS = 10_000;
+const NAMING_TIMEOUT_MS = 30_000;
+
+/** How many characters of the first message a failed naming attempt may use as the title. */
+const FALLBACK_TITLE_CHARS = 12;
 const USER_MESSAGE_COUNT_KEY = "title-user-messages";
 const titleUserMessageCountSchema = Type.Union([Type.Literal(1), Type.Literal(2)]);
 
@@ -204,11 +208,16 @@ export class TitlesModule implements AgentModule<AnyAgentTool> {
                 sessionNamed: typeof config.metadata?.title === "string",
                 ...(workspace === undefined ? {} : { workspace }),
             });
-            if (this.#closed || names.title === undefined) return;
+            if (this.#closed) return;
+            // A model that could not answer in time — a local model thinking its way past the
+            // naming deadline, or busy serving the chat itself — must not leave the chat unnamed:
+            // the first message is readable enough to name it until the second message refines it.
+            const title = names.title ?? this.#fallbackChatTitle(message);
+            if (title === undefined) return;
             const latest = await agents.config(ctx, agentId);
             if (latest === undefined || typeof latest.metadata?.title === "string") return;
-            await agents.updateMetadata(ctx, agentId, { title: names.title });
-            await this.#recordGeneratedTitle(ctx, agentId, names.title);
+            await agents.updateMetadata(ctx, agentId, { title });
+            await this.#recordGeneratedTitle(ctx, agentId, title);
         } catch (error) {
             ctx.log.debug(
                 "Naming an agent from its first user message did not happen.",
@@ -443,6 +452,21 @@ export class TitlesModule implements AgentModule<AnyAgentTool> {
         if (!/[\p{L}\p{N}]/u.test(text)) return undefined;
         const title = parseSuggestedNames(text, { title: true }).title;
         return bot ? title?.split(/\s+/u).slice(0, 3).join(" ").slice(0, 40).trimEnd() : title;
+    }
+
+    /**
+     * The chat title used when naming failed: the first message, cut to a dozen characters.
+     *
+     * A title is read at a glance in a list, so the whole first sentence makes a worse name than a
+     * short prefix. Tasks and bots keep the longer fallback above.
+     */
+    #fallbackChatTitle(message: string): string | undefined {
+        const title = this.fallbackName(message);
+        if (title === undefined) return undefined;
+        const characters = Array.from(title);
+        return characters.length <= FALLBACK_TITLE_CHARS
+            ? title
+            : `${characters.slice(0, FALLBACK_TITLE_CHARS).join("").trimEnd()}…`;
     }
 
     /**

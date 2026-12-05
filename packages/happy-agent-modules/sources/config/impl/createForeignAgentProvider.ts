@@ -97,11 +97,13 @@ export function foreignAgentRouteForModel(
     providerId: string,
     modelId: string | undefined,
 ): ForeignAgentRoute | undefined {
-    if (modelId === undefined) return undefined;
-    return foreignAgentRoutes(configuration).find(
-        (route) =>
-            route.providerId === providerId && modelId.startsWith(`${route.agent.modelPrefix}/`),
+    const routes = foreignAgentRoutes(configuration).filter(
+        (route) => route.providerId === providerId,
     );
+    // No model named: the provider's own first route stands in (credential probes and other
+    // provider-level calls resolve without a model).
+    if (modelId === undefined) return routes[0];
+    return routes.find((route) => modelId.startsWith(`${route.agent.modelPrefix}/`));
 }
 
 /** Whether Happy's own loop runs on `providerId`. */

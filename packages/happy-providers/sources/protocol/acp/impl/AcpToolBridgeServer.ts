@@ -35,6 +35,15 @@ const CLOSED_RESULT: CallToolResult = {
 /** The one tool through which an agent reaches the tools its declaration budget left out. */
 export const ACP_BRIDGE_CALL_TOOL = "call_tool";
 
+/**
+ * The most bytes of MCP tool declarations a foreign agent receives when its profile names none.
+ *
+ * The toolbox is far larger than any model needs up front, and an ACP client puts the declarations
+ * it receives into every model request. A modest default keeps the always-present prefix small;
+ * every tool left out stays reachable through `call_tool`.
+ */
+export const DEFAULT_ACP_TOOL_DECLARATION_BUDGET = 16_000;
+
 /** One tool as the bridge lists it over MCP. */
 export interface BridgeDeclaration {
     readonly name: string;
@@ -220,6 +229,10 @@ export function acpBridgeResult(message: SessionToolResultMessage): CallToolResu
  * Such an agent may also show its model only tool names (Antigravity 1.5.15 loads MCP tools
  * lazily and leaves the model to read their schemas from files), so `call_tool` is declared even
  * when everything fits, to describe any of Happy's tools.
+ *
+ * A profile that names no budget still gets `DEFAULT_ACP_TOOL_DECLARATION_BUDGET`: declaring the
+ * whole toolbox is exactly the cost this function exists to avoid, and every deferred tool stays
+ * reachable through `call_tool`.
  */
 export function bridgeListing(
     declarations: readonly BridgeDeclaration[],
@@ -229,10 +242,17 @@ export function bridgeListing(
     const all = new Map(declarations.map((declaration) => [declaration.name, declaration]));
     const size = (declaration: BridgeDeclaration): number => JSON.stringify(declaration).length;
     const total = declarations.reduce((sum, declaration) => sum + size(declaration), 0);
-    if (budget === undefined || all.has(ACP_BRIDGE_CALL_TOOL)) {
+    if (all.has(ACP_BRIDGE_CALL_TOOL)) {
         return { declared: declarations, all, behindCallTool: [], callTool: false };
     }
-    if (total + size(callToolDeclaration([])) <= budget) {
+    const effectiveBudget = budget ?? DEFAULT_ACP_TOOL_DECLARATION_BUDGET;
+    if (total + size(callToolDeclaration([])) <= effectiveBudget) {
+        // A budget the profile named still declares `call_tool`, because an agent that shows its
+        // model only names needs it to describe the tools that fit. The default budget is only a
+        // ceiling, so a small toolbox keeps the original shape without the extra tool.
+        if (budget === undefined) {
+            return { declared: declarations, all, behindCallTool: [], callTool: false };
+        }
         return {
             declared: [...declarations, callToolDeclaration([])],
             all,
@@ -241,7 +261,7 @@ export function bridgeListing(
         };
     }
     // Reserve room for `call_tool` as if it named every tool, then fill smallest first.
-    let remaining = budget - size(callToolDeclaration([...all.keys()]));
+    let remaining = effectiveBudget - size(callToolDeclaration([...all.keys()]));
     const fits = new Set<string>();
     const deferred = (declaration: BridgeDeclaration): number =>
         upFront.has(declaration.name) ? 0 : 1;

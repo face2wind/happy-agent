@@ -136,6 +136,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
             createCompactedContext: createGlmCompactedContext,
             reasoningField: this.options.reasoningField ?? null,
             vendor: { name: vendor, fullName: vendor },
+            // A model served from this machine is small: the full deferred tool catalog would
+            // not fit its window, so only the up-front tools go over the wire.
+            ...(isLocalEndpoint(this.options.endpoint) ? { deferTools: true } : {}),
         });
     }
 }
@@ -168,4 +171,15 @@ function generation(
         reasoningEffort = { reasoning_effort: effort === "off" ? "none" : effort };
     }
     return { ...options.request, ...model.request, ...reasoningEffort };
+}
+
+/** Whether the endpoint is a server on this machine (llama.cpp, Ollama, LM Studio, vLLM). */
+function isLocalEndpoint(endpoint: string): boolean {
+    let host: string;
+    try {
+        host = new URL(endpoint).hostname.replace(/^\[|\]$/gu, "");
+    } catch {
+        return false;
+    }
+    return host === "localhost" || host === "::1" || /^127\./u.test(host);
 }

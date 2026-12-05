@@ -418,6 +418,40 @@ describe("TitlesModule user-message lifecycle", () => {
         );
     });
 
+    it("names the chat from the first message when the model cannot answer in time", async () => {
+        const test = await titles([]);
+        let metadata: Record<string, unknown> = {};
+        const agents = {
+            config: () => Promise.resolve({ metadata }),
+            updateMetadata: (_ctx: unknown, _agentId: string, update: Record<string, unknown>) => {
+                metadata = { ...metadata, ...update };
+                return Promise.resolve();
+            },
+        } as unknown as AgentSystemRef;
+        const hooks = await resolveModuleHooks(lifecycleDatabase.context, test.module, agents);
+        const scope = {
+            agent: { id: "unanswered-title", metadata: undefined, provider: "scripted" },
+            historyKV: new AgentKV(new InMemoryPersistence(), "history."),
+            kv: new AgentKV(new InMemoryPersistence(), "agent."),
+            runKV: new AgentKV(new InMemoryPersistence(), "run."),
+            sharedKV: new AgentKV(new InMemoryPersistence(), "shared."),
+        } as AgentModuleScope;
+
+        await lifecycleDatabase.context.inTx(async (txCtx) => {
+            await hooks.messageAcceptedTransact?.(txCtx, scope, {
+                id: "user-message",
+                kind: "send",
+                message: {
+                    role: "user",
+                    content: [{ type: "text", text: "Rewrite the retry policy." }],
+                },
+                profile: null,
+            });
+        });
+        await vi.waitFor(() => expect(metadata["title"]).toBe("Rewrite the…"));
+        await test.module.close();
+    });
+
     it("never generates over or refines a title chosen before the conversation", async () => {
         const test = await titles([textTurn("<title>A model replacement</title>")]);
         const metadata: Record<string, unknown> = { title: "Deliberate title" };

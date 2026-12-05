@@ -20,7 +20,9 @@ export const opencodeAgent: ForeignAgent = {
     models: [],
     modelsFromSelector: (values) =>
         foreignModelsWithEfforts("opencode", values, (_value, name) => ({
-            name: `OpenCode · ${name}`,
+            // The picker already groups models under their provider ("OpenCode"), so neither the
+            // label nor OpenCode's own "opencode/" selector prefix belongs in the name.
+            name: name.replace(/^opencode\//u, ""),
             contextWindow: 400_000,
         })),
     profile: {

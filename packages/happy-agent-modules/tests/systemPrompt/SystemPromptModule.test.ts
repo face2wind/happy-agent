@@ -146,6 +146,15 @@ describe("SystemPromptModule", () => {
         expect(await instructions(ctx, scopeOf(undefined, undefined))).toBe(unknown);
     });
 
+    it("writes nothing for a foreign harness that brings its own prompt", async () => {
+        const { instructions } = await moduleWithCatalog();
+
+        expect(await instructions(ctx, scopeOf("acp/codebuddy/model", "foreign"))).toBe("");
+        expect(await instructions(ctx, scopeOf("opencode/model", "foreign"))).toBe("");
+        expect(await instructions(ctx, scopeOf("codex-cli/model", "foreign"))).toBe("");
+        expect(await instructions(ctx, scopeOf(undefined, "foreign"))).toBe("");
+    });
+
     it("names Happy Agent in every prompt and leaves no identity marker behind", async () => {
         const { instructions } = await moduleWithCatalog();
         const [claudePrompt, codexPrompt] = await Promise.all([

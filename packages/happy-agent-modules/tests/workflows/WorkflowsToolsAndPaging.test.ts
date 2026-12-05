@@ -171,6 +171,25 @@ describe("workflow tools", () => {
     );
 
     it(
+        "keeps the model-facing launch schema bounded",
+        async () => {
+            const world = await workflowWorld("workflows-schema-size");
+            try {
+                const run = (await world.tools()).find((tool) => tool.name === "run_workflow");
+                if (run?.parameters === undefined) {
+                    throw new Error("Expected run_workflow parameters.");
+                }
+                // The strict launch contract stays server-side; the declaration a model pays for
+                // must not expand the recursive arguments schema.
+                expect(JSON.stringify(run.parameters).length).toBeLessThan(10_000);
+            } finally {
+                world.close();
+            }
+        },
+        RUN_TIMEOUT,
+    );
+
+    it(
         "exposes nothing at all when workflows are turned off",
         async () => {
             const world = await workflowWorld("workflows-disabled", { enabled: false });

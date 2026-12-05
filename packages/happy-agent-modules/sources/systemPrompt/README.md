@@ -56,6 +56,11 @@ the LaTeX math syntax Happy Desktop renders with KaTeX, workspace/worktree guida
 Happy Agent documentation location, the `DESIGN.md` rule for temporary pages and Happy-designed
 pages, and the model catalog `ConfigModule.models` reports.
 
+A foreign harness (Claude Code, Codex CLI, OpenCode, Antigravity, or a configured ACP agent) brings
+its own coding prompt, environment and AGENTS.md discovery, so this module contributes nothing for
+one. Feature modules still append their own instructions; they describe what Happy adds, not what
+the harness already knows.
+
 The catalog is read from configuration the first time the environment section is assembled and
 kept from then on, so every agent sees the same routes for the life of the installation. It
 accepts at most 1,000 routes, each with a non-empty name, model ID, and provider ID of at most 256

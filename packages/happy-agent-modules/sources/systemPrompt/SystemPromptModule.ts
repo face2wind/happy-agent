@@ -7,6 +7,7 @@ import {
     type AgentModuleHooks,
     type AgentModuleScope,
 } from "@slopus/happy-agent-base";
+import { providerModelFamily } from "@slopus/happy-providers";
 import { Type, type Static } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import type { Context } from "@steve.kite/stdlib";
@@ -41,6 +42,14 @@ const NAME_MARKER = "{{name}}";
 const AGENTS_MD_OUTPUT_TRUNCATION_NOTICE =
     "[Some AGENTS.md instruction content was omitted to stay within the system prompt byte limit.]";
 const INVALID_AVAILABLE_MODELS_ERROR = "System prompt available models are invalid.";
+
+/** Whether the agent runs on a foreign harness that brings its own prompt, environment and rules. */
+function isForeignHarness(scope: AgentModuleScope): boolean {
+    return (
+        scope.agent.providerKind === "foreign" ||
+        (scope.agent.model !== undefined && providerModelFamily(scope.agent.model) === "foreign")
+    );
+}
 
 /** The largest prompt output accepted after identity substitution. */
 export const MAX_SYSTEM_PROMPT_OUTPUT_BYTES = 1_000_000;
@@ -146,10 +155,17 @@ export class SystemPromptModule implements AgentModule {
      * reports other changes to the prompt asks for this part in order to leave it alone.
      */
     async agentsMdDocumentsInPrompt(ctx: Context, scope: AgentModuleScope): Promise<string> {
-        return await this.#agentsMd.documentsInPrompt(ctx, scope);
+        // A foreign harness reads and updates its own AGENTS.md, so this module never puts those
+        // documents into the prompt it builds for one.
+        return isForeignHarness(scope) ? "" : await this.#agentsMd.documentsInPrompt(ctx, scope);
     }
 
     async #instructions(ctx: Context, scope: AgentModuleScope): Promise<string> {
+        // A foreign harness already brings its own coding prompt, environment and AGENTS.md
+        // discovery. Sending a second copy would bill the person twice and set two identities
+        // against each other, so this module contributes nothing there; the modules for Happy's
+        // own bridged tools still describe what they add.
+        if (isForeignHarness(scope)) return "";
         const prompt = this.promptFor({
             model: scope.agent.model,
             ...(scope.agent.providerKind === undefined
@@ -211,7 +227,7 @@ export class SystemPromptModule implements AgentModule {
             ctx: Context,
             scope: AgentModuleScope,
         ): Promise<readonly AgentModuleAction[] | undefined> =>
-            await this.#agentsMd.beforeTurn(ctx, scope),
+            isForeignHarness(scope) ? undefined : await this.#agentsMd.beforeTurn(ctx, scope),
 
         messageAcceptedTransact: async (
             ctx: Context,

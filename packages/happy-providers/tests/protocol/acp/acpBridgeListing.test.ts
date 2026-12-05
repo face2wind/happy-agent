@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { bridgeListing } from "@/protocol/acp/impl/AcpToolBridgeServer.js";
+import {
+    bridgeListing,
+    DEFAULT_ACP_TOOL_DECLARATION_BUDGET,
+} from "@/protocol/acp/impl/AcpToolBridgeServer.js";
 
 const tool = (name: string, bytes: number) => ({
     name,
@@ -22,5 +25,16 @@ describe("bridgeListing", () => {
         expect(listing.declared.at(-1)?.description).toContain(": large.");
         expect(JSON.stringify(listing.declared).length).toBeLessThanOrEqual(1_500);
         expect([...listing.all.keys()]).toEqual(["large", "small", "medium"]);
+    });
+
+    it("uses the default budget when the profile names none", () => {
+        const many = Array.from({ length: 200 }, (_, index) => tool(`tool${index}`, 1_000));
+        const listing = bridgeListing(many, undefined);
+
+        expect(listing.callTool).toBe(true);
+        expect(JSON.stringify(listing.declared).length).toBeLessThanOrEqual(
+            DEFAULT_ACP_TOOL_DECLARATION_BUDGET,
+        );
+        expect(listing.behindCallTool.length).toBeGreaterThan(0);
     });
 });

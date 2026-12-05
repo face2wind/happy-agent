@@ -56,10 +56,11 @@ Agent Base ── run(context) ──▶ AcpSession ── ACP over stdio ──
   Antigravity validates them with Go's regex dialect and rejects its whole toolbox on one it
   cannot compile. Agent Base still validates every call against the full schema.
 - **Tool budget.** An agent that hands its model only part of a large toolbox, or only tool names,
-  sets `toolDeclarationBudget` in its profile. The bridge then declares the tools not marked
-  `defer` first and the rest after, each smallest first, within the budget, and always one
-  `call_tool` naming whatever was left out; `call_tool` with only a name answers any tool's
-  description and schema, and with arguments it reaches Agent Base as a call of the named tool.
+  sets `toolDeclarationBudget` in its profile; one that names none still gets the bridge's default
+  ceiling. The bridge then declares the tools not marked `defer` first and the rest after, each
+  smallest first, within the budget, and always one `call_tool` naming whatever was left out;
+  `call_tool` with only a name answers any tool's description and schema, and with arguments it
+  reaches Agent Base as a call of the named tool.
 - **Compaction.** ACP has none. `compact` asks the agent for a handoff summary and the next run
   starts a new ACP session from it.
 

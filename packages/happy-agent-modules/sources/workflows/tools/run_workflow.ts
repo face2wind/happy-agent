@@ -3,15 +3,43 @@ import { defineAgentTool, type AgentPermissionMode } from "@slopus/happy-agent-b
 import type { Context } from "@steve.kite/stdlib";
 
 import type { Compute, ComputeModule } from "../../compute/index.js";
-import { workflowLaunchInputSchema, workflowRunSchema } from "../Workflow.js";
+import { workflowRunSchema, type WorkflowLaunchInput } from "../Workflow.js";
 import type { WorkflowsModule } from "../WorkflowsModule.js";
 
 /**
+ * The launch shape a model is told about.
+ *
+ * The full contract (`workflowLaunchInputSchema`) is recursive, and expanding it into a tool
+ * declaration costs hundreds of kilobytes because every depth duplicates the whole subtree. The
+ * module still validates every launch against that strict schema, so the model-facing copy only
+ * has to name the fields: `args` stays an opaque JSON value here and is checked when the run
+ * starts.
+ *
  * Providers require an object at the root of a tool's parameters, so the inline-script and
- * saved-script variants stay a closed union and travel as one argument.
+ * saved-script variants travel as one argument.
  */
 const runWorkflowToolParametersSchema = Type.Object(
-    { input: workflowLaunchInputSchema },
+    {
+        input: Type.Unsafe<WorkflowLaunchInput>({
+            type: "object",
+            description:
+                "The workflow launch input. Provide exactly one of `script` or `scriptPath`.",
+            properties: {
+                script: { type: "string", description: "Inline Python workflow source." },
+                scriptPath: {
+                    type: "string",
+                    description: "Path to a saved Python workflow source.",
+                },
+                args: {
+                    description: "JSON value exposed to the script as its `args` global.",
+                },
+                description: { type: "string" },
+                name: { type: "string" },
+                resumeFromRunId: { type: "string" },
+            },
+            additionalProperties: false,
+        }),
+    },
     { additionalProperties: false },
 );
 
