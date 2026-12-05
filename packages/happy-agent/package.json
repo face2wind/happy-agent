@@ -1,6 +1,6 @@
 {
     "name": "@slopus/happy-agent",
-    "version": "2026.11.10+local.1",
+    "version": "2026.12.1-preview.1+local.20261205.deeb5c8",
     "description": "The Happy Agent daemon.",
     "license": "MIT",
     "repository": {
