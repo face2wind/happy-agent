@@ -122,6 +122,69 @@ export const schedulingMigrations: readonly AgentModuleMigration[] = [
             );
         },
     ],
+    [
+        // Scheduled messages gave way to timers an agent sets for itself. Messages still pending
+        // are dropped with their table rather than turned into timers.
+        "006-timers-replace-scheduled-messages",
+        async (_ctx, database) => {
+            await agentDatabaseRun(database, sql`DROP TABLE IF EXISTS happy_scheduling_schedules`);
+            await agentDatabaseRun(
+                database,
+                sql`CREATE TABLE IF NOT EXISTS happy_scheduling_timers (
+                    id TEXT PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    due_at BIGINT NOT NULL,
+                    status TEXT NOT NULL,
+                    timer_json TEXT NOT NULL
+                )`,
+            );
+            await agentDatabaseRun(
+                database,
+                sql`CREATE INDEX IF NOT EXISTS happy_scheduling_timers_agent
+                    ON happy_scheduling_timers(agent_id, status, due_at, id)`,
+            );
+            await agentDatabaseRun(
+                database,
+                sql`CREATE INDEX IF NOT EXISTS happy_scheduling_timers_due
+                    ON happy_scheduling_timers(status, due_at, id)`,
+            );
+        },
+    ],
+    [
+        // Timers were reverted in favor of scheduled messages. A timer has no recipient or text to
+        // become a message, so pending timers are dropped with their table. Every database reaches
+        // the same schema here, whether or not 006 ever ran on it.
+        "007-scheduled-messages-replace-timers",
+        async (_ctx, database) => {
+            await agentDatabaseRun(database, sql`DROP TABLE IF EXISTS happy_scheduling_timers`);
+            await agentDatabaseRun(
+                database,
+                sql`CREATE TABLE IF NOT EXISTS happy_scheduling_schedules (
+                    id TEXT PRIMARY KEY,
+                    sender_agent_id TEXT NOT NULL,
+                    target_agent_id TEXT NOT NULL,
+                    due_at BIGINT NOT NULL,
+                    status TEXT NOT NULL,
+                    schedule_json TEXT NOT NULL
+                )`,
+            );
+            await agentDatabaseRun(
+                database,
+                sql`CREATE INDEX IF NOT EXISTS happy_scheduling_schedules_sender
+                    ON happy_scheduling_schedules(sender_agent_id, due_at, id)`,
+            );
+            await agentDatabaseRun(
+                database,
+                sql`CREATE INDEX IF NOT EXISTS happy_scheduling_schedules_target
+                    ON happy_scheduling_schedules(target_agent_id, due_at, id)`,
+            );
+            await agentDatabaseRun(
+                database,
+                sql`CREATE INDEX IF NOT EXISTS happy_scheduling_schedules_due
+                    ON happy_scheduling_schedules(status, due_at, id)`,
+            );
+        },
+    ],
 ];
 
 export function createSqliteSchedulingStorage<

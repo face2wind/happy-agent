@@ -53,3 +53,15 @@ tree are unaffected.
 A scheduled message is delivered after the scheduling run has settled, so it once started a run
 that echoed nothing. The schedule now records the `mutationId` its scheduling run answered, from
 History's `runMutationId`, and the delivered message carries it, so the run it starts echoes it.
+
+## Timers were tried and reverted
+
+For a day, `set_timer`, `list_timers`, and `cancel_timer` replaced scheduled messages: a timer
+could only wake the agent that set it. That was reverted on request, and scheduled messages are
+back as master plan 10 describes them. Migration 006 had already shipped to running daemons,
+dropping `happy_scheduling_schedules` and creating `happy_scheduling_timers`. Migrations are never
+edited or removed once released, and the ledger requires each database's applied keys to be a
+prefix of the module's list, so 006 stays as it was and 007 drops the timers table and recreates
+the schedules table with all three of its indexes. Fresh databases, databases that stopped at 005,
+and databases that ran 006 all end with the same schema; pending timers are dropped, since a timer
+has no recipient or text to become a message.

@@ -7,8 +7,9 @@ import { Type, type Static } from "@sinclair/typebox";
 
 import { delegatedPermissionFlagSchemas } from "../impl/delegatedPermissionMode.js";
 import {
-    senderAgentExplanationArgumentSchema,
     senderAgentExplanationSchemaOf,
+    senderAgentTextShortMessageArgumentSchema,
+    senderAgentTextShortTaskArgumentSchema,
 } from "../impl/messageOrigin.js";
 
 /** IDs used by the collaboration tools and by Agent Base. */
@@ -41,6 +42,9 @@ export const collaborationMessageTextSchema = Type.String({
     maxLength: 50_000,
 });
 
+/** A short text as the module accepts it, before its lines are tidied and checked. */
+export const collaborationTextShortSchema = Type.String({ minLength: 1, maxLength: 250 });
+
 /**
  * Everything one call needs to put a collaborator to work: what it runs on, what to call it, and
  * the first thing it is asked to do.
@@ -52,8 +56,7 @@ export const collaborationMessageTextSchema = Type.String({
  * `title` is written to the agent's real metadata, so whatever shows a person their agents names
  * this one the same way it names every other. A collaborator otherwise inherits its creator's
  * configuration, so the machine it works on is not part of this input. It runs in the creator's own
- * permission mode unless `read_only` hands it less or `full_mode`, from a creator in Full access, asks
- * for Full access.
+ * permission mode unless `full_mode`, from a creator in Full access, asks for Full access.
  */
 export const collaborationCreateInputSchema = Type.Object(
     {
@@ -66,6 +69,28 @@ export const collaborationCreateInputSchema = Type.Object(
         serviceTier: Type.Optional(collaborationServiceTierSchema),
         ...delegatedPermissionFlagSchemas,
         text: collaborationMessageTextSchema,
+        /** `text` in far fewer words, shown on the opening task; without it, the title is. */
+        textShort: Type.Optional(collaborationTextShortSchema),
+    },
+    { additionalProperties: false },
+);
+
+/** The create input's fields after its title, without its optional short text. */
+function collaborationCreateFields() {
+    const {
+        title: _title,
+        textShort: _textShort,
+        ...rest
+    } = collaborationCreateInputSchema.properties;
+    return rest;
+}
+
+/** What `create_agent` takes: a model always says its task in far fewer words. */
+export const collaborationCreateToolInputSchema = Type.Object(
+    {
+        title: collaborationCreateInputSchema.properties.title,
+        textShort: senderAgentTextShortTaskArgumentSchema,
+        ...collaborationCreateFields(),
     },
     { additionalProperties: false },
 );
@@ -122,8 +147,8 @@ export const collaborationCreateOptionsSchema = Type.Object(
         ),
         /**
          * The creating agent's own persistent mode. The collaborator runs in it unless the input's
-         * `read_only` or `full_mode` says otherwise, and `full_mode` requires it to be Full access. Omitted,
-         * it is the product default, for code that creates an agent on no agent's behalf.
+         * `full_mode` says otherwise, which requires it to be Full access. Omitted, it is the product
+         * default, for code that creates an agent on no agent's behalf.
          */
         creatorPermissionMode: Type.Optional(agentPermissionModeSchema),
     },
@@ -131,28 +156,30 @@ export const collaborationCreateOptionsSchema = Type.Object(
 );
 
 /**
- * Send text to a collaborator this agent can already reach. The explanation is the line a person
- * reading the recipient's conversation sees in place of the message until they open it; code that
- * sends without one leaves that line to the sender's name alone.
+ * Send text to a collaborator this agent can already reach. `textShort` is what a person reading
+ * either conversation sees of the message until they open it; code that sends without one leaves
+ * the row to the sender's name alone.
  */
 export const collaborationSendInputSchema = Type.Object(
     {
         toAgentId: collaborationAgentIdSchema,
         text: collaborationMessageTextSchema,
+        /** @deprecated Give `textShort`, which also fills this line for older clients. */
         explanation: Type.Optional(senderAgentExplanationSchemaOf()),
+        textShort: Type.Optional(collaborationTextShortSchema),
     },
     { additionalProperties: false },
 );
 
 /**
- * What `send_agent_message` takes: a model always says in one line what its message is. The model
+ * What `send_agent_message` takes: a model always says its message in far fewer words. The model
  * fields switch a direct collaborator or subtask to another model with the message, the way a
  * person's message carries the model their composer shows; `model` and `effort` come together.
  */
 export const collaborationSendToolInputSchema = Type.Object(
     {
         toAgentId: collaborationAgentIdSchema,
-        explanation: senderAgentExplanationArgumentSchema,
+        textShort: senderAgentTextShortMessageArgumentSchema,
         text: collaborationMessageTextSchema,
         model: Type.Optional(
             Type.String({
@@ -192,6 +219,7 @@ export type CollaborationServiceTier = Static<typeof collaborationServiceTierSch
 export type CollaborationAgentSelection = Static<typeof collaborationAgentSelectionSchema>;
 export type CollaborationModelChoice = Static<typeof collaborationModelChoiceSchema>;
 export type CollaborationCreateInput = Static<typeof collaborationCreateInputSchema>;
+export type CollaborationCreateToolInput = Static<typeof collaborationCreateToolInputSchema>;
 export type CollaborationCreateOptions = Static<typeof collaborationCreateOptionsSchema>;
 export type CollaborationSendInput = Static<typeof collaborationSendInputSchema>;
 export type CollaborationSendToolInput = Static<typeof collaborationSendToolInputSchema>;

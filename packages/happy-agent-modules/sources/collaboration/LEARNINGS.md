@@ -199,19 +199,25 @@ now requires a one-line `explanation`, recorded as `senderAgentExplanation` meta
 report, which this module writes rather than the model, carries a fixed explanation for finishing
 or stopping. Direct module callers may still send without one.
 
-The argument asks for 2–8 words saying what the message says, referring to agents by their ID,
-with one wording shared by every agent-messaging tool. A created collaborator's opening task,
-which no model explains, uses the creation's title when it fits on one explanation line, so
-`create_agent`, `create_subtask`, and workflow agents all open with a row that says what they are
-for.
+Two-to-eight-word explanations still left people unable to follow delegated work: "Message
+from Header redesign" told them nothing of what was asked, and descriptions such as "Asks whether
+the feed should group by sender" read as narration. `send_agent_message` now takes `textShort`
+instead: the message said in far fewer words, in the sender's own voice and the active form
+("Should the feed group messages by sender?"), up to 4 lines and 250 characters. `create_agent`
+and `create_subtask` require one too, preferably the steps the child will take, never repeating
+its title. It travels as `senderAgentTextShort` metadata and in the API; clients show it under
+the row with the whole message one action away. `senderAgentExplanation` is deprecated and
+filled from the short text's first line, cut to 120 characters, for older clients. Module
+callers may still send without one, and an opening task without one keeps its title as its
+explanation. `send_bot_message` and `send_task_message` keep the one-line `explanation`.
 
 ## A collaborator runs in its creator's permission mode
 
 Every collaborator started in Auto, whatever its creator ran in, because the opening task always
 sent the product default. A Read only or Workspace write agent could hand work to an Auto child,
 and a Full access agent's children were sandboxed. The opening task now carries the creator's
-persistent mode. `read_only: true` is the one way to hand on less, and `full_mode: true` asks for Full
-access, accepted only from a creator already in Full access; both together are refused. The
+persistent mode, and `full_mode: true` asks for Full access, accepted only from a creator already in
+Full access. A `read_only` flag that once handed on less went with the Read only mode. The
 creator's mode is read from the module scope the tool is built with, never from the call's
 context, because an Auto review may lend that call Full access for one action. The check throws
 before the spawn presentation or the child exists. A first message to a conversation that never

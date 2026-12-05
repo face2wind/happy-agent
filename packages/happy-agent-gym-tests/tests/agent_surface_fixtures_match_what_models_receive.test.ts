@@ -83,7 +83,7 @@ const PROVIDER_TYPES = {
 /** The tool list every other context is described against in `variants.json`. */
 const BASELINE = "permission.auto";
 
-const PERMISSION_MODES = ["read_only", "workspace_write", "auto", "full_access"] as const;
+const PERMISSION_MODES = ["auto", "full_access"] as const;
 
 interface Substitutions {
     readonly ids: Readonly<Record<string, string>>;
@@ -261,6 +261,7 @@ async function driveAgentKinds(
     const spawn = { model: selection.modelId, provider: selection.providerId, effort: "medium" };
     model.script("Start a subtask.", "create_subtask", {
         title: "Subtask",
+        textShort: "Say hello.",
         text: "Subtask hello.",
         ...spawn,
     });
@@ -273,6 +274,7 @@ async function driveAgentKinds(
 
     model.script("Start a collaborator.", "create_agent", {
         title: "Collaborator",
+        textShort: "Say hello.",
         text: "Collaborator hello.",
         ...spawn,
     });
@@ -322,6 +324,7 @@ async function driveAgentKinds(
     // answer the question in place of a proposed action.
     model.script("Start a reviewed collaborator.", "create_agent", {
         title: "Reviewed collaborator",
+        textShort: "Run a command outside the sandbox.",
         text: "Run outside the sandbox (subagent).",
         ...spawn,
     });

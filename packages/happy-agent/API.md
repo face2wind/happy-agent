@@ -536,6 +536,13 @@ version. Older daemons omit it; a client that shows remaining context counts dow
 The provider verification `failure` is additive and does not increment the protocol version.
 Older daemons omit it; a client then reports a failed verification without a reason.
 
+The permission modes are `"auto"` and `"full_access"`. The Read only and Workspace write modes are
+removed without incrementing the protocol version. A daemon still accepts `"read_only"` and
+`"workspace_write"` wherever a request names a permission mode, so older clients keep working, and
+runs them as `"auto"`; it never returns either value. Stored conversations, drafts, defaults, and
+configuration that still name a removed mode are read as `"auto"`. A client that meets a removed
+mode from an older compatible daemon shows and sends `"auto"` in its place.
+
 Tasks are additive and do not increment the protocol version. Clients detect them through
 `GET /v0/tasks`: `404` means the daemon has no tasks, not that the list is empty. The bootstrap
 `tasks` and `taskMemberships` fields and the `task.*` events are absent on older compatible
@@ -838,6 +845,13 @@ daemons omit the capability, ignore the query parameter, and refuse `subjects` i
 with `400`. A client that meets such a daemon filters the pages it already holds itself, keeps
 paging until it fills a screen, and closes a filtered view's entries with `POST /v0/feed/seen`
 instead of read-all.
+
+Feed highlights are additive and do not increment the protocol version. A daemon that has them
+reports `capabilities.feedHighlights: true` from health, accepts `highlights=true` on
+`GET /v0/feed`, adds `preview` and `highlight` to feed items, adds `highlightsUnread` to the feed,
+seen, and read-all responses and to `feed.unread.updated`, and emits `feed.highlights.updated`.
+Clients detect them through the capability alone. Older compatible daemons omit all of these and
+ignore the query parameter; a client then offers no Highlights and shows no count for them.
 
 Drain intent is additive and does not increment the protocol version. A daemon that supports it
 accepts the optional `POST /v0/drain` body and includes `drain` in the drain response, health, the
@@ -1718,7 +1732,8 @@ Fields:
   `media: true` advertises the routes under `/v0/media` and `id` on `media` items, described
   under Media.
   `feedSubjectFilter: true` advertises `subjects` on `GET /v0/feed` and
-  `POST /v0/feed/read-all`, described under Feed. `dailyUsage: true` advertises
+  `POST /v0/feed/read-all`, described under Feed. `feedHighlights: true` advertises the Feed's
+  highlights, described under Feed. `dailyUsage: true` advertises
   `GET /v0/usage/daily`, described under Usage.
   `messagePartials: true` advertises the `message.partial` event, described under Event types.
   `userEnvironment: true` advertises `PUT /v0/environment`, `deviceId` on agent sends, and the
@@ -6413,6 +6428,74 @@ when a manager deletes it:
 - `cluster_secret.removed` — `{ "secretId", "previousVersion", "reason"? }`. `reason` is
   `"expired"` when the cluster removed an expired secret.
 
+## Cluster agent files and proxy
+
+A cluster has no workspaces. It addresses an agent's files and network by the agent alone. **Only a
+cluster serves this chapter.** The Happy Agent daemon does not implement these routes and answers
+them with `404`; its clients keep using the workspace file routes and the workspace and agent proxy
+routes in the Workspaces chapter. A client picks the chapter by the server it talks to.
+
+This chapter is additive and does not change the protocol version, which describes the daemon. It
+adds nothing to any daemon request, response, or event.
+
+An agent's files are on the computer it works on. Every file route takes a required `computerId`,
+the UUID of that computer, and reads the agent's working directory there: the folder its commands
+start in. Every `path` is relative to that folder, or written `/computer/<computerId>/...` for the
+same folder; other absolute paths, `..`, and symlinks escaping it are rejected. The responses are
+exactly those of the workspace routes of the same name.
+
+Every route in this chapter is refused with:
+
+- `404 not_found` — the agent is unknown, the agent is not on that computer now, or the path does
+  not exist (at that revision, for `file-revision`).
+- `409 no_compute` — the agent has no computer to read from.
+- `501 unsupported` — the computer cannot serve the request.
+- `503 runner_unavailable` — the computer is away.
+
+The file routes also refuse, with `400 invalid`, a missing or malformed `computerId`, and a `path`
+of the form `/computer/<id>/...` whose `<id>` is not `computerId`.
+
+### `GET /v0/agents/:agentId/file-tree`
+
+One directory level of the agent's files, sorted by name, paginated, as
+`GET /v0/workspaces/:workspaceId/file-tree`.
+
+Query parameters: `computerId` (required), `path` (optional, default the agent's working
+directory), `cursor`, `limit`.
+
+Response — `200`: `{ "entries": [ ... ], "nextCursor": null }`, with the entry object of
+`GET /v0/workspaces/:workspaceId/file-tree`.
+
+### `GET /v0/agents/:agentId/file`
+
+Reads one file. Query parameters: `computerId` and `path` (both required).
+
+Response — `200`: `{ "content": "<base64>", "hash": "<sha256 hex>" }`.
+
+### `GET /v0/agents/:agentId/file-revision`
+
+Reads one file as of a git revision, for diff views. Query parameters: `computerId`, `path`, and
+`revision` (a commit-ish), all required.
+
+Response — `200`: `{ "content": "<base64>" }`.
+
+### `CONNECT /v0/agents/:agentId/proxy`
+
+The cluster's agent tunnel, replacing `CONNECT /v0/workspaces/:workspaceId/agents/:agentId/proxy`.
+It is that tunnel, addressed by the agent alone: every connection on it is opened from the agent's
+own machine and nowhere else, and it behaves as that route does. The `CONNECT` is refused, before
+the tunnel opens, with the statuses above.
+
+Its WebSocket twin is `GET /v0/agents/:agentId/proxy/websocket`, admitted and carried exactly as the
+twins under "WebSocket tunnels".
+
+### `GET /v0/agents/:agentId/proxy`
+
+Names the network that agent's connections leave from, replacing
+`GET /v0/workspaces/:workspaceId/agents/:agentId/proxy`. Response — `200`:
+`{ "networkId": "...", "kind": "host" }`, with the fields and the refusals of that route and of the
+`CONNECT` above.
+
 ## Projects and workspaces
 
 A project is where work lives: a folder on this machine, registered with the daemon, or a
@@ -8454,11 +8537,21 @@ history, send acceptances, pending state, and events all speak it.
 - `providerId` — the provider that produced the message, when it came from inference.
 - `modelId` — the model that produced the message, when it came from inference.
 - `senderAgentId` — the agent that sent a system-generated message, when one identified itself.
-- `senderAgentExplanation` — that agent's one-line account of what the message is, at most 120
-  characters, for a client to show beside the sender until the message is opened. Present only
-  with `senderAgentId`, and only when the sender gave one: `send_agent_message` always does, and
-  a collaborator's automatic settlement report says whether it finished with an answer or stopped.
-  The field is additive and does not increment the protocol version.
+- `senderAgentTextShort` — the message said in far fewer words by the agent that sent it: the
+  same content at a much higher level, such as the steps a new collaborator or subtask will take,
+  or a question in the sender's own voice. At most 250 characters on at most 4 lines separated by
+  `\n`; a line that starts with `- ` is a bullet. Clients show it with the sender, line by line,
+  with the whole message one action away. Present only with `senderAgentId`, and only when the
+  sender gave one: `send_agent_message` always does, as does the opening task of a collaborator
+  or subtask created with `textShort`. The field is additive and does not increment the protocol
+  version.
+- `senderAgentExplanation` — deprecated; read `senderAgentTextShort` when present. That agent's
+  one-line account of what the message is, at most 120 characters, for a client to show beside
+  the sender until the message is opened. Present only with `senderAgentId`, and only when the
+  sender gave one. With `senderAgentTextShort`, it is that text's first line cut to 120
+  characters, so older clients still show a line; a collaborator's automatic settlement report
+  carries only this field, saying whether it finished with an answer or stopped. The field is
+  additive and does not increment the protocol version.
 - `userId` — the installation-local Happy CUID2 of the person who wrote a user message: the
   authenticated member who submitted it in team mode, or, in either mode, the guest who wrote it
   to an exported bot. The daemon derives it from authentication or from the export; clients
@@ -8835,6 +8928,13 @@ exactly like an incompatible model switch, records a `service` message with
 `notice: { "kind": "context_reset" }` and the text "Context reset", reports `retrying` with
 `kind: "context_too_long"`, and retries the turn once. Only if that retry overflows too does the
 failure appear. A cancelled run creates no failure.
+
+A task's conversation also records membership notices: each time a member leaves the task or
+joins it again, a daemon that records them adds a `service` message with
+`notice: { "kind": "member_left", "userId": "..." }` or
+`notice: { "kind": "member_joined", "userId": "..." }`, `userId` being the member's Happy user ID.
+Clients resolve it through `GET /v0/users` for the person's name. Additive: older compatible
+daemons record no such messages.
 
 `no_account_available` may carry `members`, what happened to each account of the pool:
 
@@ -9421,8 +9521,7 @@ clients draw it inline without looking up an artifact. Its identity is the enclo
 tool-call ID. Live events, history reads (including `omitToolData=true`), and restart retain the
 same presentation. It appears only on success, never on a running or failed call. The model
 receives a short confirmation, not the compiled document. No artifact, file,
-catalog mutation, independent action endpoint, or new run is created by showing it. It is also
-available in Read only mode because it only presents the agent's response. An inline view is Gen
+catalog mutation, independent action endpoint, or new run is created by showing it. An inline view is Gen
 UI, not an artifact: clients never label, list, count, or open it as an artifact, and it never
 reaches the artifact catalog, search, or the Feed. When an agent wants to show a native view, its
 instructions steer it to this inline tool; a `gen_ui` artifact is for a view people must find
@@ -10316,8 +10415,9 @@ Request:
 
 - `mode` — required: the model selection and permission mode this message runs with. It has
   five required fields: `providerId` (1–128 characters), `modelId` (1–512), `effort` (1–64),
-  `serviceTier` (`null` or 1–64 characters), and `permissionMode` (`"read_only"`,
-  `"workspace_write"`, `"auto"`, or `"full_access"`). The output-only `account` and
+  `serviceTier` (`null` or 1–64 characters), and `permissionMode` (`"auto"` or
+  `"full_access"`). The removed `"read_only"` and `"workspace_write"` are still accepted from
+  older clients and run as `"auto"`. The output-only `account` and
   `providerType` of an echoed execution snapshot are accepted and discarded; any other field is
   `400 invalid_request`. The selection is then checked against the live model catalog: the
   provider must offer the model as enabled, `effort` must be one of the model's `efforts`, and a
@@ -12781,14 +12881,14 @@ such a path makes a new version of the artifact with that file added or replaced
   its `index.html`, `index.md`, or `index.genui.json`.
 
 Read tools are never reviewed. Writes change shared data that keeps its history and Trash, so,
-as for artifacts an agent made, they are not reviewed: Workspace write, Auto, and Full access allow
-them, and Read only refuses every vault write. Moving to the Trash is reversible, so deletion is not
+as for artifacts an agent made, they are not reviewed: Auto and Full access allow them. Moving to
+the Trash is reversible, so deletion is not
 reviewed either. `import_vault_file` and `write_vault_artifact` with `fromPath` read the agent's
 machine through Compute's ordinary file boundary, with Auto review and temporary Full access only
 for a path outside the workspace or a symbolic link leaving it, as artifact `fromPath` copies do.
 `export_vault_file` writes the agent's machine under the ordinary file-write policy: inside the
-workspace in Workspace write and Auto, reviewed with temporary Full access in Auto outside it or
-at a protected path, refused in Read only. No vault write needs or grants Full access on its own.
+workspace in Auto, reviewed with temporary Full access in Auto outside it or at a protected path.
+No vault write needs or grants Full access on its own.
 
 Every writing tool is durable and keyed by its call ID: a call repeated after a restart finds the
 folders, files, and versions it made and returns its result without making another one or another
@@ -13089,7 +13189,8 @@ the task.
     "version": "01991f3a-5c1e-7000-8000-2f9a1b3c4d5e",
     "createdAt": 1755300000000,
     "updatedAt": 1755400000000,
-    "archivedAt": null
+    "archivedAt": null,
+    "ownerLeftAt": null
 }
 ```
 
@@ -13119,6 +13220,10 @@ Fields:
 - `version` — the UUIDv7 concurrency version; see the basics.
 - `createdAt`, `updatedAt`, `archivedAt` — lifecycle timestamps; `archivedAt` is `null` while
   active.
+- `ownerLeftAt` — when the owner left the task, taking it out of their own list, or `null` while
+  the owner is a member. The owner rejoining sets it back to `null`. Changes arrive in
+  `task.updated` `changes` together with `updatedAt`. Additive and optional: older compatible
+  daemons, and daemons that do not track it, omit it; clients treat it as absent, not as `null`.
 
 ### The membership object
 
@@ -13277,8 +13382,9 @@ own events, as `POST /v0/feed/seen` does without `through`.
 
 Takes the task out of the caller's list. The body is `{}` or `{ "mutationId": "..." }`.
 Idempotent: leaving a task the caller has not joined changes nothing and emits no event. Leaving
-does not change the task, its owner, or anyone else's membership, and it never archives the task,
-even when the owner or the last member leaves.
+does not change the task's owner or anyone else's membership, and it never archives the task,
+even when the owner or the last member leaves. When the owner leaves, a daemon that tracks
+`ownerLeftAt` sets it and emits `task.updated`; when the owner joins again it clears it.
 
 Response — `200`: `{ "task": { ... }, "membership": null }`. A removed membership emits
 `task.left` after commit, echoing `mutationId`. `404` when no such task exists.
@@ -13415,10 +13521,9 @@ most 100 versions of one artifact in any hour through its tools; a write beyond 
 the agent to make its changes in fewer calls.
 
 Reading is never reviewed, since every agent can read every artifact. Writing follows the
-permission mode. Read only refuses every artifact write. An agent writes artifacts it created
-itself without review in Workspace write, Auto, and Full access. Writing an artifact the agent did
-not create — one a person or another agent made — is refused in Workspace write, reviewed in Auto
-as a new version of that artifact visible to everyone using the installation, and allowed in Full
+permission mode. An agent writes artifacts it created itself without review in Auto and Full
+access. Writing an artifact the agent did not create — one a person or another agent made — is
+reviewed in Auto as a new version of that artifact visible to everyone using the installation, and allowed in Full
 access. An artifact write never needs or grants Full access to the agent's machine; only reading a
 `files` copy from outside the agent's workspace does.
 
@@ -14901,7 +15006,7 @@ list ordered by mark time, oldest first, ties broken by artifact ID. Each entry 
 `happy://artifacts/<artifactId>` link. A marked document that is missing, deleted, or not a
 `rich_document` artifact is left out. Documents marked while they were Surfaces stay marked under
 the same ID. Changes apply from each agent's next model request. Authority is checked at tool
-selection and again at execution. Mark and unmark are durable, require Auto or Full access, and
+selection and again at execution. Mark and unmark are durable and
 always own Auto review as an installation-wide instruction change with no filesystem elevation.
 Listing needs no review. Marking and unmarking change the artifact's `promptDocument` field but no
 artifact version, and emit no event.
@@ -15729,6 +15834,23 @@ and route live entries by their `view`. A daemon that has views reports
 `capabilities.feedViews: true` from health; clients detect them through that capability alone.
 Without `view`, every route reads and closes entries of both views together, as it always did.
 
+**Highlights.** A person's highlights are the rich previews of the work they follow. An entry is a
+**rich preview** when it is about an artifact and its newest folded change left the artifact with a
+`cover` or a `summary` (see "Covers and summaries" in Artifacts); the daemon decides this whenever
+the entry takes in a change and keeps it on the entry as `preview`. An entry is a **highlight** for
+its reader when it is a rich preview and its `cluster` is `task:<taskId>` for a task the reader
+follows: in team mode, a task they are a member of (see `taskMemberships`) that is not archived; in
+standalone mode, every task that is not archived. A change's home cluster is its task's whenever
+the artifact was made in the task, by the task's own agent or by any subtask or subagent under it,
+so everything made in a followed task counts. Following is decided whenever the feed is read, not
+when an entry is written: joining or leaving a task, or archiving or unarchiving it, changes the
+reader's highlights at once without changing any entry, and the daemon then emits
+`feed.highlights.updated` to each reader whose highlights changed. Clients read highlights with
+`highlights=true` on `GET /v0/feed`, show `highlightsUnread` as the Feed's count, and place live
+entries by their `highlight`; on `feed.highlights.updated` a client showing highlights reads them
+again from the top. A daemon with highlights reports `capabilities.feedHighlights: true` from
+health.
+
 **Moved Surfaces.** When todo, document, and calendar Surfaces became artifacts with the same IDs
 (see [Moving Surfaces to artifacts](#moving-surfaces-to-artifacts)), the Feed moved with them in
 the same upgrade: every retained change and entry about such a Surface became one about the
@@ -15804,6 +15926,11 @@ event. Subscriptions to and mutes of a moved Surface's cluster no longer apply t
   of the person's own changes carry the time they were written.
 - `view` — `"main"` or `"team"`, the view the entry belongs to; see Views. Absent on daemons
   without views. The set may grow; a client treats a value it does not know as `"main"`.
+- `preview` — whether the entry is a rich preview: about an artifact whose newest folded change
+  left it with a cover or a summary; see Highlights. Absent on daemons without highlights.
+- `highlight` — whether the entry was among the reader's highlights when this copy was written:
+  `preview`, and its `cluster` names a task the reader follows. A later `feed.highlights.updated`
+  may change it for copies already held without a new copy. Absent on daemons without highlights.
 
 **Peek entries.** Peeking and the history it reads have no person attached, so a peek entry is the
 feed item without `id`, `version`, `seenAt`, and `view`: `cursor`, `subject`, `cluster`, `created`,
@@ -15851,13 +15978,16 @@ Query parameters:
 - `view` — optional; `main` or `team`. Only entries of that view are listed (see Views), and
   `subjects`, `before`, `limit`, and `hasMore` work within it. Omitted, entries of both views are
   listed. Daemons with `capabilities.feedViews`.
+- `highlights` — optional; `true` lists only the caller's highlights (see Highlights), and
+  `subjects`, `view`, `before`, `limit`, and `hasMore` work within them; `false` or omitted lists
+  every entry. Daemons with `capabilities.feedHighlights`.
 
 A malformed `before` or `limit`, a `subjects` list naming more than 32 types or a type longer
-than 64 characters, or a `view` other than `main` or `team` is `400 invalid_request`.
+than 64 characters, a `view` other than `main` or `team`, or a `highlights` other than `true` or
+`false` is `400 invalid_request`.
 
-**Highlights.** Clients offer a Highlights view of the Feed: entries about artifacts and tasks,
-read with `subjects=artifact,task`. Live `feed.*` events are not filtered; a client showing a
-filtered view leaves out entries whose subject type is outside it.
+**Filtered lists.** Live `feed.*` events are not filtered; a client showing a filtered list leaves
+out entries whose subject type, view, or `highlight` puts them outside it.
 
 Response — `200`:
 
@@ -15868,6 +15998,7 @@ Response — `200`:
     ],
     "unread": 3,
     "unreadByView": { "main": 2, "team": 1 },
+    "highlightsUnread": 1,
     "filteredUnread": 1,
     "hasMore": true,
     "cursor": "01991f3a-6d2f-7000-8000-3a0b2c4d5e6f"
@@ -15880,8 +16011,11 @@ Response — `200`:
 - `unreadByView` — how many of the caller's open entries belong to each view, whatever the query
   filters; `main` and `team` add up to `unread`. Absent on daemons without views. The set of views
   may grow; a client ignores one it does not know.
+- `highlightsUnread` — how many of the caller's open entries are highlights, whatever the query
+  filters: the Feed's count for clients that show highlights. Absent on daemons without
+  highlights.
 - `filteredUnread` — with `subjects`, how many of the caller's entries about those types are open,
-  within `view` when one is given; absent without `subjects`.
+  within `view` and among the highlights when those are asked for; absent without `subjects`.
 - `hasMore` — whether older entries exist beyond this page.
 - `cursor` — the event cursor captured before reading. Follow the `feed.*` events from it. An entry
   that takes in a change while a client pages moves to the top, so a client merges entries by
@@ -15915,7 +16049,8 @@ Subjects the caller has no open entry for, including unknown subjects and types,
 and are not an error. Unknown fields and malformed values are `400 invalid_request`.
 
 Response — `200`: `{ "items": [ /* the entries this request closed */ ], "unread": 2,
-"unreadByView": { "main": 1, "team": 1 } }`. `unreadByView` is absent on daemons without views. Each
+"unreadByView": { "main": 1, "team": 1 }, "highlightsUnread": 0 }`. `unreadByView` is absent on
+daemons without views and `highlightsUnread` on daemons without highlights. Each
 closed entry emits `feed.item.updated`, then `feed.unread.updated` follows once, all after
 commit and echoing `mutationId`. A request that closes nothing emits nothing.
 
@@ -15928,15 +16063,15 @@ Request: `{}`, or `{ "through": "...", "subjects": ["artifact", "task"], "view":
 Optional `through` is an entry `cursor`: only open entries whose `cursor` is not newer close, so
 entries that arrived after the client last drew the feed stay open. Optional `subjects` is a JSON
 array of up to 32 subject types, each 1–64 characters: only open entries about those types close,
-so "Mark all read" in a filtered view such as Highlights closes only what that view shows. An
+so "Mark all read" in a list filtered by type closes only what that list shows. An
 unknown type closes nothing. Daemons with `capabilities.feedSubjectFilter`; older daemons refuse
 `subjects` with `400`. Optional `view`, `main` or `team`, closes only open entries of that view,
 combined with `subjects` and `through` when they are given. Daemons with `capabilities.feedViews`;
 older daemons refuse `view` with `400`.
 
-Response — `200`: `{ "unread": 0, "unreadByView": { "main": 0, "team": 0 } }`, the caller's
-remaining open entries of every subject type and view, with `unreadByView` as on
-`GET /v0/feed`. Each closed entry emits
+Response — `200`: `{ "unread": 0, "unreadByView": { "main": 0, "team": 0 }, "highlightsUnread": 0 }`,
+the caller's remaining open entries of every subject type and view, with `unreadByView` and
+`highlightsUnread` as on `GET /v0/feed`. Each closed entry emits
 `feed.item.updated`, then `feed.unread.updated` follows once, all after commit and echoing
 `mutationId`. A request that closes nothing emits nothing.
 
@@ -16973,7 +17108,8 @@ event is idempotent by attachment ID.
 - `task.created` — a task was created, with its dedicated workspace, folder, and one agent; the
   agent also emits its own `agent.created`.
     - `task` (full task object).
-- `task.updated` — rename, automatic naming, archive, or unarchive. The embedded agent's own
+- `task.updated` — rename, automatic naming, archive, unarchive, or the owner leaving or
+  rejoining (`ownerLeftAt`). The embedded agent's own
   state changes travel as `agent.updated` and do not advance the task. A task's workspace has no
   `workspace.*` events of its own; it follows the task.
     - `taskId` (ID string), `previousVersion`, `version`, `changes`.
@@ -17413,11 +17549,16 @@ text reaches clients through that subject's own events, never through the Feed.
     - `item` (full feed item object).
 - `feed.item.removed` — an entry was removed because its subject was permanently deleted.
     - `itemId` (the entry's `id`).
-- `feed.unread.updated` — the person's count of open entries changed. It follows the item events
-  of the same change.
+- `feed.unread.updated` — the person's count of open entries, or of open highlights, changed. It
+  follows the item events of the same change.
     - `unread` (non-negative integer).
     - `unreadByView` (`{ "main", "team" }` non-negative integers adding up to `unread`; absent on
       daemons without Feed views).
+    - `highlightsUnread` (non-negative integer; absent on daemons without highlights).
+- `feed.highlights.updated` — the person's highlights changed without any entry changing: they
+  joined or left a task, or a task they are a member of was archived or unarchived. A client
+  showing highlights reads them again from the top. Daemons with `capabilities.feedHighlights`.
+    - `highlightsUnread` (non-negative integer: the person's open highlights now).
 
 The set grows with the product; clients skip event types they do not recognize.
 

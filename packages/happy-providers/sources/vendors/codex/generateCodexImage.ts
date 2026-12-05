@@ -69,13 +69,11 @@ export async function generateCodexImage(options: {
         let recovered: CodexCredential | undefined;
         try {
             recovered = await recoverCodexUnauthorizedCredential(credential, recoveryStep);
-        } catch (error) {
+        } catch {
             await response.body?.cancel().catch(() => undefined);
             throw new CodexImageGenerationError(
-                `Codex image generation authentication could not be recovered: ${
-                    error instanceof Error ? error.message : String(error)
-                }`,
-                { cause: error, fallbackEligible: true, status: response.status },
+                "Codex image generation authentication could not be recovered. Sign in again.",
+                { fallbackEligible: true, status: response.status },
             );
         }
         if (recovered === undefined) break;
@@ -187,7 +185,9 @@ async function requestImage(options: {
                     ? {}
                     : { "chatgpt-account-id": sessionCredential.credential.accountId }),
                 "content-type": "application/json",
-                originator: "codex_exec",
+                // An API key request with Codex's originator is refused as Codex usage by some
+                // organizations; see createCodexClient.
+                ...(sessionCredential === undefined ? {} : { originator: "codex_exec" }),
                 ...(options.userAgent === undefined ? {} : { "user-agent": options.userAgent }),
                 "x-codex-image-turn-id": options.turnId,
             },

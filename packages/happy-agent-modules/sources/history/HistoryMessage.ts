@@ -16,6 +16,7 @@ import {
     type ClientMetadata,
 } from "@slopus/happy-agent-client";
 
+import { acceptedPermissionModeSchema } from "../impl/permissionModes.js";
 import { storyQuoteSchema } from "../impl/storyQuote.js";
 import { toolPermissionReviewSchema } from "../permissions/ToolPermissionReview.js";
 import { historyValidator } from "./impl/historyValidator.js";
@@ -93,12 +94,8 @@ export const historyMessageModeSchema = Type.Object(
         modelId: boundedIdentifier(MAX_HISTORY_MODE_VALUE_LENGTH),
         effort: boundedIdentifier(MAX_HISTORY_MODE_VALUE_LENGTH),
         serviceTier: Type.Union([boundedIdentifier(MAX_HISTORY_MODE_VALUE_LENGTH), Type.Null()]),
-        permissionMode: Type.Union([
-            Type.Literal("read_only"),
-            Type.Literal("workspace_write"),
-            Type.Literal("auto"),
-            Type.Literal("full_access"),
-        ]),
+        /** A message stored before Read only and Workspace write were removed may name one. */
+        permissionMode: acceptedPermissionModeSchema,
     },
     { additionalProperties: false },
 );
@@ -564,7 +561,18 @@ const historyMessageFields = {
      * model-authored roles.
      */
     senderAgentId: Type.Optional(historyAgentIdSchema),
-    /** That sender's one-line account of what the message is, when it gave one. */
+    /** That sender's message in far fewer words, up to four lines, when it gave it. */
+    senderAgentTextShort: Type.Optional(
+        Type.String({
+            minLength: 1,
+            maxLength: 250,
+            pattern: "^[^\\u0000\\r\\n]+(\\n[^\\u0000\\r\\n]+){0,3}$",
+        }),
+    ),
+    /**
+     * @deprecated Read `senderAgentTextShort` when present. That sender's one-line account of what
+     * the message is, when it gave one; with a short text, that text's first line, cut to fit.
+     */
     senderAgentExplanation: Type.Optional(
         Type.String({ minLength: 1, maxLength: 120, pattern: "^[^\\u0000\\r\\n]+$" }),
     ),
